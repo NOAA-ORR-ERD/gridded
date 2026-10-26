@@ -83,6 +83,14 @@ class DepthBase:
         # for the system being represented
         return self._bottom_index
     
+    @property
+    def num_levels(self):
+        return 1
+    
+    @property
+    def num_layers(self):
+        return 0
+    
     def _diff(self, other, fail_early=False):
         diff = {}
         if not isinstance(other, self.__class__):
