@@ -27,11 +27,12 @@ class Variable(VariableAPI):
     Abstractly, it is usually a scalar physical property such a temperature,
     salinity that varies over a the domain of the model.
 
-    This more or less maps to a variable in a netcdf file, but does not have
-    to come form a netcdf file, and this provides and abstraction where the
-    user can access the value in world coordinates, interpolated from the grid.
+    This more or less maps to a variable in a netcdf file, but does not have to
+    come form a netcdf file, and this provides and abstraction where the user
+    can access the value in world coordinates, interpolated from the grid.
 
     It holds a reference to its own grid object, and its data.
+
     """
 
     default_names = []
@@ -57,7 +58,7 @@ class Variable(VariableAPI):
         **kwargs,
     ):
         """
-        This class represents a value defined on a grid
+        This class represents a value defined on a grid.
 
         :param name: Name
         :type name: string
@@ -92,8 +93,8 @@ class Variable(VariableAPI):
         :param attributes: attributes associated with the Variable
                            (analogous to netcdf variable attributes)
         :type attributes: dict
-        """
 
+        """
         #         if any([grid is None, data is None]):
         #             raise ValueError("Grid and Data must be defined")
         #         if not hasattr(data, 'shape'):
@@ -209,8 +210,8 @@ class Variable(VariableAPI):
         :param displacement: displacement to apply to the time data.
                Allows shifting entire time interval into future or past
         :type displacement: `datetime.timedelta`
-        """
 
+        """
         Grid = cls._default_component_types["grid"]
         Time = cls._default_component_types["time"]
         Depth = cls._default_component_types["depth"]
@@ -325,8 +326,7 @@ class Variable(VariableAPI):
     @property
     def info(self):
         """
-        Information about the variable object
-        This could be filled out more
+        Information about the variable object This could be filled out more.
         """
         try:
             std_name = self.attributes["standard_name"]
@@ -367,15 +367,27 @@ class Variable(VariableAPI):
     @data.setter
     def data(self, d):
         d = asarraylike(d)
+        # Fixme: maybe all this checking should be done when it gets added to the Dataset??
+        if self.time is not None and len(d) != len(self.time):
+            raise ValueError("Data/time interval mismatch")
+        ## fixme: we should check Depth, too.
+        if self.grid is not None:  # if there is not a grid, we can't check this
+            if self.location is None:  # not set, let's try to figure it out
+                self.location = self.grid.infer_location(d)
+            if self.location is None:
+                raise ValueError(
+                    f"Data/grid shape mismatch: Data shape is {d.shape}, Grid shape is {self.grid.node_lon.shape}"
+                )
         self._data = d
         self._clear_memo()  # changing the data should clear the memoization cache
 
     @property
     def units(self):
         """
-        Units of underlying data
+        Units of underlying data.
 
         :rtype: string
+
         """
         return self._units
 
@@ -396,6 +408,260 @@ class Variable(VariableAPI):
         """     
         if self.memoization_enabled:
             res = self._get_memoed(ps, ts, self._result_memo, _hash=_hash)
+
+    @property
+    def grid_shape(self):
+        if hasattr(self.grid, "shape"):
+            return self.grid.shape
+        else:
+            return self.grid.node_lon.shape
+
+    @property
+    def data_shape(self):
+        return self.data.shape
+
+    @property
+    def is_data_on_nodes(self):
+        return self.grid.infer_location(self._data) == "node"
+
+    def _diff(self, other, fail_early=False):
+        diff = {}
+        if not isinstance(other, self.__class__):
+            diff["class"] = (self.__class__, other.__class__)
+            return diff
+
+        if self.varname != other.varname:
+            diff["varname"] = (self.varname, other.varname)
+            if fail_early and diff["varname"]:
+                return diff
+
+        if self.data_shape != other.data_shape:
+            diff["data_shape"] = (self.data_shape, other.data_shape)
+            if fail_early and diff["data_shape"]:
+                return diff
+
+        if self.units != other.units:
+            diff["units"] = (self.units, other.units)
+            if fail_early and diff["units"]:
+                return diff
+
+        # diff for grid, variables, time, depth
+        if self.grid != other.grid:
+            if self.grid and hasattr(self.grid, "_diff"):
+                grid_diff = self.grid._diff(other.grid, fail_early=fail_early)
+                diff["grid"] = grid_diff
+            else:
+                diff["grid"] = f"self.grid: {self.grid}, other.grid: {other.grid}"
+            if fail_early and diff["grid"]:
+                return diff
+
+        if self.time != other.time:
+            if self.time and hasattr(self.time, "_diff"):
+                time_diff = self.time._diff(other.time, fail_early=fail_early)
+                diff["time"] = time_diff
+            else:
+                diff["time"] = f"self.time: {self.time}, other.time: {other.time}"
+            if fail_early and diff["time"]:
+                return diff
+
+        if self.depth != other.depth:
+            if self.depth and hasattr(self.depth, "_diff"):
+                depth_diff = self.depth._diff(other.depth, fail_early=fail_early)
+                diff["depth"] = depth_diff
+            else:
+                diff["depth"] = f"self.depth: {self.depth}, other.depth: {other.depth}"
+            if fail_early and diff["depth"]:
+                return diff
+
+        return diff if diff else None
+
+    def __eq__(self, other):
+        return self._diff(other, fail_early=True) is None
+
+    def _get_hash(self, points, time):
+        """
+        Returns a SHA1 hash of the array of points passed in.
+        """
+        return (hashlib.sha1(points.tobytes()).hexdigest(), hashlib.sha1(str(time).encode("utf-8")).hexdigest())
+
+    def _memoize_result(self, points, time, result, D, _copy=False, _hash=None):
+        if _copy:
+            result = result.copy()
+        result.setflags(write=False)
+        if _hash is None:
+            _hash = self._get_hash(points, time)
+        if D is not None and len(D) > 4:
+            D.popitem(last=False)
+        D[_hash] = result
+        D[_hash].setflags(write=False)
+
+    def _get_memoed(self, points, time, D, _copy=False, _hash=None):
+        if _hash is None:
+            _hash = self._get_hash(points, time)
+        if D is not None and _hash in D:
+            return D[_hash].copy() if _copy else D[_hash]
+        else:
+            return None
+
+    def center_values(self, time, units=None, extrapolate=False):
+        """
+        Interpolate data to the center of the cells.
+
+        :param time: the time to interpolate at
+
+        **Warning:** NOT COMPLETE
+
+        NOTE: what if this data is already on the cell centers?
+
+        """
+        raise NotImplementedError("center_values is not finished")
+
+        if not extrapolate:
+            self.time.valid_time(time)
+        if len(self.time) == 1:
+            if len(self.data.shape) == 2:
+                if isinstance(self.grid, Grid_S):
+                    # curv grid
+                    value = self.data[0:1:-2, 1:-2]
+                else:
+                    value = self.data
+        else:
+            centers = self.grid.get_center_points()
+            value = self.at(centers, time, units)
+        return value
+
+    @property
+    def dimension_ordering(self):
+        """
+        Returns a list that describes the dimensions of the property's data.
+
+        If a dimension_ordering is assigned, it will continue to use that. If no
+        dimension_ordering is set, then a default ordering will be generated
+        based on the object properties and data shape.
+
+        For example, if the data has 4 dimensions and is represented by a Grid_S
+        (structured grid), and the Variable has a depth and time assigned, then
+        the assumed ordering is ['time','depth','lon','lat']
+
+        If the data has 3 dimensions, self.grid is a Grid_S, and self.time is
+        None, then the ordering is ['depth','lon','lat'] If the data has 3
+        dimensions, self.grid is a Grid_U, the ordering is
+        ['time','depth','ele']
+
+        """
+        if not hasattr(self, "_order"):
+            self._order = None
+        if self._order is not None:
+            return self._order
+        else:
+            if isinstance(self.grid, (Grid_S, Grid_R)):
+                order = ["time", "depth", "lon", "lat"]
+            else:
+                order = ["time", "depth", "ele"]
+            ndim = len(self.data.shape)
+            diff = len(order) - ndim
+            if diff == 0:
+                return order
+            elif diff == 1:
+                if self.time is not None:
+                    del order[1]
+                elif self.depth is not None:
+                    del order[0]
+                else:
+                    raise ValueError("Generated ordering too short to fit data. Time or depth must not be None")
+            elif diff == 2:
+                order = order[2:]
+            else:
+                raise ValueError(f"Too many/too few dimensions ndim={ndim}")
+            return order
+
+    @dimension_ordering.setter
+    def dimension_ordering(self, order):
+        self._order = order
+
+    def at(
+        self,
+        points=None,
+        time=None,
+        units=None,
+        extrapolate=False,
+        lons=None,
+        lats=None,
+        unmask=False,
+        _hash=None,
+        _mem=True,
+        **kwargs,
+    ):
+        """
+        Find the value of the property at positions P at time T.
+
+        :param points: Cartesian coordinates to be queried (P).
+                       Lon, Lat required, Depth (Z) is optional
+                       Coordinates must be organized as a 2D array or list,
+                       one coordinate per row.
+
+                       Failure to provide point data in this format may cause
+                       unexpected behavior.  If you wish to provide point data
+                       using separate longitude and latitude arrays,
+                       use the ``lons=`` and ``lats=`` kwargs. ::
+
+                          [[Lon1, Lat1, Z1],
+                           [Lon2, Lat2, Z2],
+                           [Lon3, Lat3, Z3],
+                           ...]
+
+        :type points: Nx3 array of double
+
+
+        :param time: The time at which to query these points (T)
+        :type time: datetime.datetime object
+
+        :param units: units the values will be returned in (or converted to)
+        :type units: string such as ('m/s', 'knots', etc)
+
+        :param extrapolate: if True, extrapolation will be supported
+        :type extrapolate: boolean (default False)
+
+        :param unmask: If True and return array is a masked array, returns
+                       filled array.
+        :type unmask: boolean (default False)
+
+        :param surface_boundary_condition: Specifies how to evaluate points
+                                           above the depth interval.
+        :type surface_boundary_condition: string ('extrapolate' or 'mask',
+                                          default 'extrapolate')
+
+        :param bottom_boundary_condition: Specifies how to evaluate points
+                                          below the depth interval.
+        :type bottom_boundary_condition: string ('extrapolate' or 'mask',
+                                         default 'extrapolate')
+
+        :param lons: 1D iterable of longitude values. This is ignored
+                     if points is provided.
+        :type lons: iterable
+
+        :param lats: 1D iterable of latitude values. This is ignored
+                     if points is provided
+        :type lons: iterable
+
+        :return: returns a Nx1 array of interpolated values
+        :rtype: double
+
+        If time is out of bounds of the time series, and extrapolate is False,
+        a gridded.time.OutOfTimeRangeError is raised.
+
+        """
+        if points is None and (lons is None or lats is None):
+            raise ValueError("Must provide either points or separate lons and lats")
+        if points is None:
+            points = np.column_stack((np.array(lons), np.array(lats)))
+        pts = _reorganize_spatial_data(points)
+
+        if _hash is None:
+            _hash = self._get_hash(pts, time)
+
+        if _mem:
+            res = self._get_memoed(pts, time, self._result_memo, _hash=_hash)
             if res is not None:
                 return res
         
@@ -421,17 +687,16 @@ class Variable(VariableAPI):
     def _xy_interp(self, points, time, extrapolate=None, slices=(), _mem=False, _hash=None):
         """
         Uses the py(s/u)grid interpolation to determine the values at the points, and returns it
-        :param points: Coordinates to be queried (3D)
-        :type points: Nx3 array of double
+        :param points: Coordinates to be queried (3D) :type points: Nx3 array of double.
 
         :param time: Time of the query
         :type time: datetime.datetime object
-
         :param extrapolate: Turns extrapolation on or off
         :type extrapolate: boolean
-
-        :param slices: describes how the data needs to be sliced to reach the appropriate dimension
+        :param slices: describes how the data needs to be sliced to reach the appropriate
+            dimension
         :type slices: tuple of integers or slice objects
+
         """
 
         value = self.grid.interpolate_var_to_points(
@@ -454,12 +719,12 @@ class Variable(VariableAPI):
 
         :param time: Time of the query
         :type time: datetime.datetime object
-
         :param extrapolate: Turns extrapolation on or off
         :type extrapolate: boolean
-
-        :param slices: describes how the data needs to be sliced to reach the appropriate dimension
+        :param slices: describes how the data needs to be sliced to reach the appropriate
+            dimension
         :type slices: tuple of integers or slice objects
+
         """
         order = self._interp_order
         idx = order.index("time")
@@ -500,12 +765,12 @@ class Variable(VariableAPI):
 
         :param time: Time of the query
         :type time: datetime.datetime object
-
         :param extrapolate: Turns extrapolation on or off
         :type extrapolate: boolean
-
-        :param slices: describes how the data needs to be sliced to reach the appropriate dimension
+        :param slices: describes how the data needs to be sliced to reach the appropriate
+            dimension
         :type slices: tuple of integers or slice objects
+
         """
         order = self._interp_order
         dim_idx = order.index("depth")
@@ -526,7 +791,7 @@ class Variable(VariableAPI):
         d_indices, d_alphas = self.depth.interpolation_alphas(
             points,
             time,
-            (self.depth.num_levels,), #level interpolation only
+            (self.depth.num_levels,),  # level interpolation only
             extrapolate=extrapolate,
             _mem=_mem,
             _hash=_hash
@@ -549,7 +814,7 @@ class Variable(VariableAPI):
             if self.data.shape[dim_idx] == self.depth.num_layers:
                 #data is located on cell centers, so value is held constant across cell.
                 if idx == -1:
-                    #special case for out of bounds and extrapolation.
+                    # special case for out of bounds and extrapolation.
                     idx = 0
                 values.put(lay_idxs, val_func(points[lay_idxs], time, extrapolate, slices=slices + (idx,), **kwargs))
             else:
@@ -570,17 +835,17 @@ class Variable(VariableAPI):
     @classmethod
     def _gen_varname(cls, filename=None, dataset=None, names_list=None, std_names_list=None):
         """
-        Function to find the default variable names if they are not provided. This
-        function does nothing without defined default_names or cf_names class
-        attributes
+        Function to find the default variable names if they are not provided.
+
+        This function does nothing without defined default_names or cf_names
+        class attributes
 
         :param filename: Name of file that will be searched for variables
         :type filename: string
-
         :param dataset: Existing instance of a netCDF4.Dataset
         :type dataset: netCDF.Dataset
-
         :return: name of first netCDF4.Variable that matches
+
         """
         df = None
         if dataset is not None:
@@ -626,13 +891,15 @@ class VectorVariable(VariableAPI):
     comp_order = []
 
     _instance_count = 0
+    """
+    ' These are the classes which are used when internal components are created by default, such as
+    automatically from a file or other python data structure.
 
-    """'
-    These are the classes which are used when internal components are created
-    by default, such as automatically from a file or other python data structure.
     Subclasses of this type may override this to use different classes for it's
     components
+
     """
+
     _default_component_types = {"time": Time, "grid": Grid, "depth": Depth, "variable": Variable}
 
     def __init__(
@@ -746,6 +1013,7 @@ class VectorVariable(VariableAPI):
 
         :param grid_file: Name of grid source file
         :type grid_file: string
+
         """
         Grid = cls._default_component_types["grid"]
         Time = cls._default_component_types["time"]
@@ -849,11 +1117,11 @@ class VectorVariable(VariableAPI):
 
         :param filename: Name of file that will be searched for variables
         :type filename: string
-
         :param dataset: Existing instance of a netCDF4.Dataset
         :type dataset: netCDF.Dataset
+        :return: dict of component to name mapping (eg {'u': 'water_u', 'v':
+            'water_v', etc})
 
-        :return: dict of component to name mapping (eg {'u': 'water_u', 'v': 'water_v', etc})
         """
         df = None
         if dataset is not None:
@@ -871,7 +1139,7 @@ class VectorVariable(VariableAPI):
                 if n in df.variables.keys():
                     rd[k] = n
                     continue
-            if k not in rd.keys():
+            if k not in rd:
                 rd[k] = None
         for k in cls.comp_order:
             v = std_names_dict[k] if k in std_names_dict else []
@@ -922,7 +1190,7 @@ class VectorVariable(VariableAPI):
                 except ValueError as e:
                     raise ValueError(f"""Time was not compatible with variables.
                     Set variables attribute to None to allow changing other attributes
-                    Original error: {str(e)}""")
+                    Original error: {e!s}""")
         if isinstance(t, Time_class):
             self._time = t
         elif isinstance(t, collections.Iterable) or isinstance(t, nc4.Variable):
@@ -933,9 +1201,10 @@ class VectorVariable(VariableAPI):
     @property
     def units(self):
         """
-        Units of underlying data
+        Units of underlying data.
 
         :rtype: string
+
         """
         if hasattr(self._units, "__iter__"):
             if len(set(self._units)) > 1:
@@ -955,9 +1224,10 @@ class VectorVariable(VariableAPI):
     @property
     def varnames(self):
         """
-        Names of underlying variables
+        Names of underlying variables.
 
         :rtype: [] of strings
+
         """
         return [v.varname if hasattr(v, "varname") else v.name for v in self.variables]
 
@@ -1029,7 +1299,7 @@ class VectorVariable(VariableAPI):
                         dg = kws["dataset"]
                     ds = kws["dataset"]
                 if _mod("grid"):
-                    gt = kws.get("grid_topology", None)
+                    gt = kws.get("grid_topology")
                     kws["grid"] = Grid.from_netCDF(kws["filename"], dataset=dg, grid_topology=gt)
                 # if kws.get("varnames", None) is None:
                 #     varnames = cls._gen_varnames(kws["data_file"], dataset=ds)

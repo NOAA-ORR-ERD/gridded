@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/xarray_subset_grid/
+      url: https://pypi.org/p/gridded/
     permissions:
       id-token: write  # IMPORTANT: this permission is mandatory for trusted publishing
     steps:
@@ -44,9 +44,9 @@ jobs:
 
     - name: Test wheels
       run: |
-        cd dist && python -m pip install xarray_subset_grid*.whl
+        cd dist && python -m pip install gridded*.whl
         python -m twine check *
 
     - name: Publish package distributions to PyPI
       if: success() && github.event_name == 'release'
-      uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # v1.14.2
+      uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3

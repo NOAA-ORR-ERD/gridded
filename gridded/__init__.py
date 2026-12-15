@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 
-__version__ = "0.8.0"
+# ruff: noqa: F401
+
+from ._version import __version__
+
 
 VALID_SGRID_LOCATIONS = (None, "center", "edge1", "edge2", "node")
 VALID_UGRID_LOCATIONS = (None, "node", "face", "edge", "boundary")
@@ -20,13 +23,13 @@ S_Depth._default_component_types["zeta"] = Variable
 from .time import OutOfTimeRangeError
 
 __all__ = [
-    "Variable",
-    "VectorVariable",
+    "Dataset",
     "Grid",
     "Grid_R",
     "Grid_S",
     "Grid_U",
-    "Dataset",
-    "Time",
     "OutOfTimeRangeError",
+    "Time",
+    "Variable",
+    "VectorVariable",
 ]

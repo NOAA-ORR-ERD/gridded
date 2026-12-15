@@ -1,13 +1,14 @@
 #!/usr/bin/env python
 
-# py2/3 compatibility
-
 import os
 
 import netCDF4 as nc
 import numpy as np
 
 from gridded import utilities
+
+# the get_roms_depth fixture should be in conftest.py
+# so it can be used everywhere
 from gridded.tests.test_depth import get_roms_depth
 
 data_dir = os.path.join(os.path.split(__file__)[0], "test_data")
@@ -187,8 +188,8 @@ def test_spatial_data_metadata():
 
     a4 = utilities._align_results_to_spatial_data(res_4, pts_4)
     a5 = utilities._align_results_to_spatial_data(res_5, pts_4)
-    assert np.all(a4.T == res_4)
-    assert np.all(a5.T == res_5)
+    assert np.all(res_4 == a4.T)
+    assert np.all(res_5 == a5.T)
 
 
 def test_regrid_variable_TDStoS(get_roms_depth):
@@ -203,8 +204,8 @@ def test_regrid_variable_TDStoS(get_roms_depth):
     grid = sd.grid
     n_levels = sd.num_levels
     data = np.ones((1, n_levels, grid.node_lon.shape[0], grid.node_lon.shape[1]))
-    for l in range(0, n_levels):
-        data[0, l] *= l
+    for lev in range(n_levels):
+        data[0, lev] *= lev
 
     v1 = Variable(name="v1", grid=grid, data=data, depth=sd, time=Time.constant_time())
 
@@ -229,7 +230,8 @@ def test_regrid_variable_StoS(get_roms_depth):
     # Depth is not present
     # Grid_S to Grid_S
     from gridded.grids import Grid_S
-    from gridded.time import Time
+
+    #     from gridded.time import Time
     from gridded.variable import Variable
 
     sd = get_roms_depth
@@ -256,8 +258,7 @@ def test_regrid_variable_StoS(get_roms_depth):
 
 class DummyArrayLike:
     """
-    Class that will look like an array to this function, even
-    though it won't work!
+    Class that will look like an array to this function, even though it won't work!
 
     Just for tests. All it does is add a few expected attributes
 
@@ -287,7 +288,6 @@ def test_dummy_array_like():
 def test_asarraylike_list():
     """
     Passing in a list should return a np.ndarray.
-
     """
     lst = [1, 2, 3, 4]
     result = utilities.asarraylike(lst)
@@ -298,7 +298,6 @@ def test_asarraylike_list():
 def test_asarraylike_array():
     """
     Passing in a list should return a np.ndarray.
-
     """
     arr = np.array([1, 2, 3, 4])
     result = utilities.asarraylike(arr)
