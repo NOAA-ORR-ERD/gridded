@@ -270,6 +270,18 @@ class Time:
         elif isinstance(varname, str):
             tvar = ds.variables[varname]
 
+        if isinstance(ds, nc4.MFDataset) and not isinstance(tvar, nc4.Variable):
+            # Aggregated variables expose only the master file's attributes.
+            # Use the same per-file variables as netCDF4.MFTime.
+            records = iter(tvar._recVar)
+            first_units = getattr(next(records), "units", None)
+            for var in records:
+                units = getattr(var, "units", None)
+                if units != first_units:
+                    raise ValueError(
+                        f"Time variable '{varname}' has inconsistent units across files: {first_units!r} and {units!r}"
+                    )
+
         # figure out the timezone_offset
         if isinstance(tz_offset, str) and tz_offset.lower() == "naive":
             tz_offset = None

@@ -68,6 +68,62 @@ def test_invalid_timeseries():
         t = Time(data=["2012-02-03T12:00"])  # noqa:F841
 
 
+def write_time_file(path, values, units, calendar):
+    with netCDF4.Dataset(path, "w", format="NETCDF4_CLASSIC") as ds:
+        ds.createDimension("time", None)
+        var = ds.createVariable("time", "f8", ("time",))
+        var.units = units
+        if calendar is not None:
+            var.calendar = calendar
+        var[:] = values
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "first_calendar, second_calendar",
+    [(None, None), ("standard", "standard"), (None, "standard"), ("gregorian", "standard"), ("gregorian", None)],
+)
+def test_mfdataset_matching_time(tmp_path, first_calendar, second_calendar):
+    units = "hours since 2009-01-01 00:00:00"
+    first = write_time_file(tmp_path / "first.nc", [0, 1], units, first_calendar)
+    second = write_time_file(tmp_path / "second.nc", [2, 3], units, second_calendar)
+    expected = [datetime(2009, 1, 1, hour) for hour in range(4)]
+    with netCDF4.MFDataset([first, second]) as ds:
+        assert list(Time.from_netCDF(dataset=ds).data) == expected
+    with netCDF4.Dataset(second) as ds:
+        assert list(Time.from_netCDF(dataset=ds).data) == expected[2:]
+
+
+@pytest.mark.parametrize("units", ["hours since 2009-01-02 00:00:00", "days since 2009-01-01 00:00:00"])
+@pytest.mark.parametrize("varname", [None, "time"])
+def test_mfdataset_inconsistent_time_units(tmp_path, units, varname):
+    first_units = "hours since 2009-01-01 00:00:00"
+    first = write_time_file(tmp_path / "first.nc", [0, 1], first_units, None)
+    # Monotonic raw values hide the mismatch from the time ordering check.
+    second = write_time_file(tmp_path / "second.nc", [2, 3], units, None)
+    with netCDF4.MFDataset([first, second]) as ds:
+        with pytest.raises(ValueError, match="inconsistent units") as exc:
+            Time.from_netCDF(dataset=ds, varname=varname)
+        assert (
+            str(exc.value) == f"Time variable 'time' has inconsistent units across files: {first_units!r} and {units!r}"
+        )
+
+
+def test_mfdataset_nonaggregated_time(tmp_path):
+    files = [str(tmp_path / name) for name in ("first.nc", "second.nc")]
+    for path in files:
+        with netCDF4.Dataset(path, "w", format="NETCDF4_CLASSIC") as ds:
+            ds.createDimension("station", None)
+            ds.createVariable("station", "i4", ("station",))[:] = [0]
+            ds.createDimension("time", 2)
+            time = ds.createVariable("time", "f8", ("time",))
+            time.units = "hours since 2009-01-01 00:00:00"
+            time[:] = [0, 1]
+    with netCDF4.MFDataset(files) as ds:
+        assert isinstance(ds.variables["time"], netCDF4.Variable)
+        assert list(Time.from_netCDF(dataset=ds).data) == [datetime(2009, 1, 1), datetime(2009, 1, 1, 1)]
+
+
 def test_from_netcdf_filename_no_var():
     """
     Initialize from a netcdf filename.
